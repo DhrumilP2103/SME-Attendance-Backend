@@ -262,15 +262,12 @@ export async function tick() {
           )
           .join("") || `<tr><td colspan="${head.length}" style="padding:12px;color:#7b8781">No entries</td></tr>`}</table>`;
       const attendanceHtml = sections.attendance
-        ? `<h2>Attendance report</h2><p style="color:#56706a">${summary.present} present · ${summary.absent} absent · ${summary.unmarked} unmarked · ${summary.incomplete} incomplete · OT ${escapeHtml(currency(summary.otAmount, company.currency))}</p>${table(
-            ["Employee", "Status", "Hours", "Overtime"],
+        ? `<h2>Attendance report</h2><p style="color:#56706a">${summary.present} present · ${summary.absent} absent · ${summary.unmarked} unmarked · ${summary.incomplete} incomplete</p>${table(
+            ["Employee", "Status", "Hours"],
             rows.map((r) => [
               `${escapeHtml(r.employeeName)} <span style="color:#7b8781">${escapeHtml(r.employeeCode)}</span>`,
               escapeHtml(statusText(r.status)),
               r.totalHours.toFixed(1),
-              r.isOvertime
-                ? `${escapeHtml(currency(r.otAmount || 0, company.currency))} — ${escapeHtml(r.otRemark)}`
-                : "—",
             ]),
           )}`
         : "";
@@ -301,13 +298,11 @@ export async function tick() {
         }));
       }
       const salaryHtml = sections.salary
-        ? `<h2>Salary report · ${month} <span style="font-size:11px;color:#8a6d3b;font-weight:400">(estimate)</span></h2><p style="color:#7b8781">Paid-leave, half-day and prorating policies still need business approval.</p>${table(
-            ["Employee", "Base", "Deductions", "Overtime", "Net (estimate)"],
+        ? `<h2>Salary report · ${month}</h2>${table(
+            ["Employee", "Hours", "Salary"],
             salaryRows.map(({ name, code, pay }) => [
               `${escapeHtml(name)} <span style="color:#7b8781">${escapeHtml(code)}</span>`,
-              escapeHtml(currency(pay.basePay, company.currency)),
-              `−${escapeHtml(currency(pay.deductions, company.currency))}`,
-              `+${escapeHtml(currency(pay.approvedOt, company.currency))}`,
+              `${(pay.regularMinutes / 60).toFixed(2)} hrs`,
               `<strong>${escapeHtml(currency(pay.netPayable, company.currency))}</strong>`,
             ]),
           )}`
@@ -330,23 +325,19 @@ export async function tick() {
         });
       if (sections.salary)
         attachments.push({
-          filename: `Salary_Estimate_${month}.csv`,
+          filename: `Salary_${month}.csv`,
           content: csv([
             [
               "Employee",
               "Code",
-              "Base pay",
-              "Deductions",
-              "Approved OT",
-              "Net (estimate)",
+              "Hours",
+              "Salary",
               "Currency",
             ],
             ...salaryRows.map(({ name, code, pay }) => [
               name,
               code,
-              (pay.basePay / 100).toFixed(2),
-              (pay.deductions / 100).toFixed(2),
-              (pay.approvedOt / 100).toFixed(2),
+              (pay.regularMinutes / 60).toFixed(2),
               (pay.netPayable / 100).toFixed(2),
               company.currency,
             ]),
@@ -354,7 +345,7 @@ export async function tick() {
         });
       const result = await sendMail(
         config.adminRecipients,
-        `[EOD Report] - ${company.name} - ${run.workDate}${sections.attendance ? ` (Present: ${summary.present} | Absent: ${summary.absent} | OT: ${currency(summary.otAmount, company.currency)})` : ""}`,
+        `[EOD Report] - ${company.name} - ${run.workDate}${sections.attendance ? ` (Present: ${summary.present} | Absent: ${summary.absent})` : ""}`,
         html,
         attachments,
       );

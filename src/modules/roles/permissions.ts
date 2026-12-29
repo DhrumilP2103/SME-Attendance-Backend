@@ -20,7 +20,6 @@ export const defaults: Record<Role, Permissions> = {
     "canLogin",
     "canTakeSelfAttendance",
     "canMarkTeamAttendance",
-    "canToggleOT",
     "canViewAllAttendance",
     "canGenerateReports",
     "canExportReports",

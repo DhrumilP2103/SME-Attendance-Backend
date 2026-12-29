@@ -47,8 +47,7 @@ export function csv(rows: unknown[][]) {
       .join("\r\n")
   );
 }
-export function reportTable(rows: AttendanceRow[], currencyCode: string) {
-  const withPay = rows.some((r) => r.otAmount !== undefined);
+export function reportTable(rows: AttendanceRow[], _currencyCode?: string) {
   return [
     [
       "Employee",
@@ -57,7 +56,6 @@ export function reportTable(rows: AttendanceRow[], currencyCode: string) {
       "Status",
       "Hours",
       "Incomplete",
-      ...(withPay ? [`OT (${currencyCode}, minor units)`, "OT remark"] : []),
     ],
     ...rows.map((r) => [
       r.employeeName,
@@ -66,7 +64,6 @@ export function reportTable(rows: AttendanceRow[], currencyCode: string) {
       r.status,
       r.totalHours.toFixed(2),
       r.isIncomplete ? "Yes" : "No",
-      ...(withPay ? [r.otAmount ?? "", r.otRemark ?? ""] : []),
     ]),
   ];
 }
@@ -148,10 +145,19 @@ reportsRouter.get(
   },
 );
 reportsRouter.get("/payroll/monthly", async (req, res) => {
-  const month = monthSchema.parse(req.query.month),
-    employeeId = objectId.optional().parse(req.query.employeeId);
-  const { page, limit } = pagination(req.query),
-    company = await context();
+  const company = await context();
+  const hasRange = Boolean(req.query.from || req.query.to);
+  const month = hasRange
+    ? String(req.query.from || today(company.timezone)).slice(0, 7)
+    : monthSchema.parse(req.query.month);
+  const { start, end } = hasRange
+    ? dateRange(req.query.from, req.query.to, today(company.timezone))
+    : {
+        start: `${month}-01`,
+        end: DateTime.fromISO(`${month}-01`).endOf("month").toISODate()!,
+      };
+  const employeeId = objectId.optional().parse(req.query.employeeId);
+  const { page, limit } = pagination(req.query);
   const scope = canSeePay(req)
     ? await employeeScope(req)
     : { userId: req.auth!.user._id };
@@ -172,9 +178,7 @@ reportsRouter.get("/payroll/monthly", async (req, res) => {
           ]
         : []),
     ],
-    joiningDate: {
-      $lte: DateTime.fromISO(`${month}-01`).endOf("month").toISODate()!,
-    },
+    joiningDate: { $lte: end },
   };
   const [employees, total] = await Promise.all([
     Employee.find(filter)
@@ -186,23 +190,47 @@ reportsRouter.get("/payroll/monthly", async (req, res) => {
   ]);
   const records = await Attendance.find({
     employeeId: { $in: employees.map((e) => e._id) },
-    workDate: { $gte: `${month}-01`, $lte: `${month}-31` },
+    workDate: { $gte: start, $lte: end },
   }).lean();
-  const data = employees.map((employee) => ({
-    employeeId: employee._id,
-    employeeName: employee.fullName,
-    employeeCode: employee.employeeCode,
-    payType: employee.payType,
-    month,
-    currency: company.currency,
-    ...calculatePayroll(
-      employee,
-      records.filter((r) => String(r.employeeId) === String(employee._id)),
+  const fromDt = DateTime.fromISO(start, { zone: "utc" });
+  const toDt = DateTime.fromISO(end, { zone: "utc" });
+  const dayList = Array.from(
+    { length: Math.max(0, Math.round(toDt.diff(fromDt, "days").days) + 1) },
+    (_, i) => fromDt.plus({ days: i }).toISODate()!,
+  );
+  const data = employees.map((employee) => {
+    const empRecords = records.filter(
+      (r) => String(r.employeeId) === String(employee._id),
+    );
+    const daily = dayList.map((workDate) => {
+      const rec = empRecords.find((r) => r.workDate === workDate);
+      const minutes =
+        rec && rec.regularApproved && !rec.isIncomplete
+          ? rec.regularMinutes
+          : 0;
+      return {
+        workDate,
+        minutes,
+        amount: Math.round((minutes * employee.hourlyRate) / 60),
+      };
+    });
+    return {
+      employeeId: employee._id,
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      payType: employee.payType,
       month,
-      today(company.timezone),
-    ),
-  }));
-  res.json({ data, meta: { page, limit, total } });
+      currency: company.currency,
+      ...calculatePayroll(
+        employee,
+        empRecords,
+        month,
+        today(company.timezone),
+      ),
+      daily,
+    };
+  });
+  res.json({ data, meta: { page, limit, total, days: dayList } });
 });
 reportsRouter.get(
   "/reports/payroll/export",
@@ -214,12 +242,22 @@ reportsRouter.get(
       "FORBIDDEN",
       "Report generation permission is required.",
     );
+    const company = await context();
     const format = z.enum(["xlsx", "pdf"]).parse(req.query.format),
-      month = monthSchema.parse(req.query.month),
+      hasRange = Boolean(req.query.from || req.query.to),
+      month = hasRange
+        ? String(req.query.from || today(company.timezone)).slice(0, 7)
+        : monthSchema.parse(req.query.month),
+      { start, end } = hasRange
+        ? dateRange(req.query.from, req.query.to, today(company.timezone))
+        : {
+            start: `${month}-01`,
+            end: DateTime.fromISO(`${month}-01`).endOf("month").toISODate()!,
+          },
+      periodLabel = hasRange ? `${start} to ${end}` : month,
       employeeId = objectId.optional().parse(req.query.employeeId),
       search = z.string().trim().max(100).optional().parse(req.query.search);
-    const company = await context(),
-      scope = canSeePay(req)
+    const scope = canSeePay(req)
         ? await employeeScope(req)
         : { userId: req.auth!.user._id },
       match = search ? new RegExp(escapeRegex(search), "i") : undefined;
@@ -231,61 +269,105 @@ reportsRouter.get(
           ? [{ $or: [{ fullName: match }, { employeeCode: match }] }]
           : []),
       ],
-      joiningDate: {
-        $lte: DateTime.fromISO(`${month}-01`).endOf("month").toISODate()!,
-      },
+      joiningDate: { $lte: end },
     })
       .sort({ fullName: 1, _id: 1 })
       .lean();
     const records = await Attendance.find({
       employeeId: { $in: employees.map((e) => e._id) },
-      workDate: { $gte: `${month}-01`, $lte: `${month}-31` },
+      workDate: { $gte: start, $lte: end },
     }).lean();
-    const rows = employees.map((employee) => ({
-      employeeName: employee.fullName,
-      employeeCode: employee.employeeCode,
-      ...calculatePayroll(
-        employee,
-        records.filter((r) => String(r.employeeId) === String(employee._id)),
-        month,
-        today(company.timezone),
-      ),
-    }));
-    const table = [
-      [
-        "Employee",
-        "Code",
-        "Base pay",
-        "Deductions",
-        "Approved OT",
-        "Net (estimate)",
-        "Currency",
-      ],
-      ...rows.map((r) => [
-        r.employeeName,
-        r.employeeCode,
-        (r.basePay / 100).toFixed(2),
-        (r.deductions / 100).toFixed(2),
-        (r.approvedOt / 100).toFixed(2),
-        (r.netPayable / 100).toFixed(2),
-        company.currency,
-      ]),
-    ];
-    res.attachment(`Salary_${month}.${format}`);
+    const fromDt = DateTime.fromISO(start, { zone: "utc" });
+    const toDt = DateTime.fromISO(end, { zone: "utc" });
+    const dayObjects = Array.from(
+      { length: Math.max(0, Math.round(toDt.diff(fromDt, "days").days) + 1) },
+      (_, i) => fromDt.plus({ days: i }),
+    );
+    const rows = employees.map((employee) => {
+      const empRecords = records.filter(
+        (r) => String(r.employeeId) === String(employee._id),
+      );
+      const daily = dayObjects.map((d) => {
+        const workDate = d.toISODate()!;
+        const rec = empRecords.find((r) => r.workDate === workDate);
+        const minutes =
+          rec && rec.regularApproved && !rec.isIncomplete
+            ? rec.regularMinutes
+            : 0;
+        return {
+          workDate,
+          minutes,
+          amount: Math.round((minutes * employee.hourlyRate) / 60),
+        };
+      });
+      return {
+        employeeName: employee.fullName,
+        employeeCode: employee.employeeCode,
+        ...calculatePayroll(
+          employee,
+          empRecords,
+          month,
+          today(company.timezone),
+        ),
+        daily,
+      };
+    });
+    res.attachment(`Salary_${hasRange ? `${start}_${end}` : month}.${format}`);
     if (format === "xlsx") {
       const workbook = new ExcelJS.Workbook();
-      const sheet = workbook.addWorksheet("Salary");
-      table.forEach((row) => sheet.addRow(row.map(safeCell)));
-      sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-      sheet.getRow(1).fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FF17664E" },
-      };
-      sheet.columns.forEach((column) => {
-        column.width = 22;
+      const sheet = workbook.addWorksheet("Salary", {
+        views: [{ state: "frozen", xSplit: 2, ySplit: 1 }],
+        pageSetup: {
+          orientation: "landscape",
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+          printTitlesRow: "1:1",
+        },
       });
-      sheet.views = [{ state: "frozen", ySplit: 1 }];
+      sheet.columns = [
+        { width: 28 },
+        { width: 14 },
+        ...dayObjects.map(() => ({ width: 12 })),
+        { width: 12 },
+        { width: 16 },
+      ];
+      const header = sheet.addRow([
+        "Employee",
+        "Code",
+        ...dayObjects.map((d) => d.toFormat("d LLL\nccc")),
+        "Total Hr",
+        `Total (${company.currency})`,
+      ]);
+      header.height = 30;
+      header.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+        cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+        cell.fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: "FF17664E" },
+        };
+      });
+      for (const r of rows) {
+        const row = sheet.addRow([
+          r.employeeName,
+          r.employeeCode,
+          ...r.daily.map((d) => (d.amount > 0 ? (d.amount / 100).toFixed(2) : "–")),
+          (r.regularMinutes / 60).toFixed(2),
+          (r.netPayable / 100).toFixed(2),
+        ]);
+        row.height = 20;
+        row.eachCell((cell, col) => {
+          cell.alignment = {
+            vertical: "middle",
+            horizontal: col <= 2 ? "left" : "center",
+          };
+          if (col === row.cellCount) {
+            cell.font = { bold: true, color: { argb: "FF17664E" } };
+          }
+        });
+      }
       res
         .type(
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -293,85 +375,87 @@ reportsRouter.get(
         .send(Buffer.from(await workbook.xlsx.writeBuffer()));
       return;
     }
-    const doc = new PDFDocument({ margin: 40, size: "A4", bufferPages: true });
+    const margin = 30;
+    const employeeWidth = 135;
+    const hoursWidth = 55;
+    const totalWidth = 75;
+    const fixedWidth = employeeWidth + hoursWidth + totalWidth;
+    const pageWidth = Math.max(
+      842,
+      2 * margin + fixedWidth + dayObjects.length * 42,
+    );
+    const doc = new PDFDocument({
+      size: [595, pageWidth],
+      layout: "landscape",
+      margin,
+      bufferPages: true,
+    });
     res.type("application/pdf");
     doc.pipe(res);
-    const contentWidth = doc.page.width - 80;
-    const columns = [
-      { label: "Employee", x: 40, width: 150, align: "left" as const },
-      { label: "Code", x: 195, width: 55, align: "left" as const },
-      { label: "Base", x: 255, width: 75, align: "right" as const },
-      { label: "Deductions", x: 335, width: 75, align: "right" as const },
-      { label: "OT", x: 415, width: 65, align: "right" as const },
-      { label: "Net", x: 485, width: 70, align: "right" as const },
-    ];
-    const rowHeight = 22;
-    doc.rect(0, 0, doc.page.width, 96).fill("#17664e");
-    doc
-      .fillColor("#ffffff")
-      .fontSize(18)
-      .text(company.name, 40, 32, { width: contentWidth });
-    doc.fontSize(10).fillColor("#cfe4da").text("Salary report", 40, 58);
-    doc
-      .fontSize(9)
-      .fillColor("#5c6661")
-      .text(
-        `${rows.length} employee${rows.length === 1 ? "" : "s"} · ${month} · ${company.currency} · Estimates only`,
-        40,
-        112,
-        { width: contentWidth },
-      );
-    let y = 140;
+    const contentWidth = pageWidth - 2 * margin;
+    const dayWidth = Math.min(72, (contentWidth - fixedWidth) / Math.max(1, dayObjects.length));
+    const tableWidth = fixedWidth + dayObjects.length * dayWidth;
+    const hoursX = margin + employeeWidth + dayObjects.length * dayWidth;
+    const totalX = hoursX + hoursWidth;
+    const rowHeight = 24;
+    const headerHeight = 32;
+    let y = 0;
+    const drawText = (val: string, x: number, top: number, w: number, align: "left" | "center" | "right" = "left") => {
+      doc.text(val, x, top, { width: w, align, height: 12, ellipsis: true, lineBreak: false });
+    };
     const drawHeader = () => {
-      doc.rect(40, y, contentWidth, rowHeight).fill("#eef5f1");
-      columns.forEach((c) => {
-        doc
-          .font("Helvetica-Bold")
-          .fontSize(8)
-          .fillColor("#3f4b45")
-          .text(c.label.toUpperCase(), c.x + 4, y + 7, {
-            width: c.width - 8,
-            align: c.align,
-            lineBreak: false,
-          });
+      doc.font("Helvetica-Bold").fontSize(17).fillColor("#17664E");
+      doc.text(company.name, margin, margin, { width: contentWidth, height: 24, ellipsis: true });
+      doc.font("Helvetica").fontSize(10).fillColor("#34443B");
+      doc.text(`Salary report · ${periodLabel} · ${company.currency}`, margin, margin + 23);
+      y = margin + 46;
+      doc.rect(margin, y, tableWidth, headerHeight).fill("#EEF5F1");
+      doc.font("Helvetica-Bold").fontSize(8).fillColor("#34443B");
+      drawText("Employee", margin + 6, y + 11, employeeWidth - 12);
+      dayObjects.forEach((d, idx) => {
+        const x = margin + employeeWidth + idx * dayWidth;
+        drawText(d.toFormat("d LLL"), x, y + 5, dayWidth, "center");
+        doc.font("Helvetica").fontSize(7).fillColor("#67776D");
+        drawText(d.toFormat("ccc"), x, y + 17, dayWidth, "center");
+        doc.font("Helvetica-Bold").fontSize(8).fillColor("#34443B");
       });
+      drawText("Total Hr", hoursX, y + 11, hoursWidth, "center");
+      drawText("Total", totalX, y + 11, totalWidth - 6, "right");
       doc.font("Helvetica");
-      y += rowHeight;
+      y += headerHeight;
     };
     drawHeader();
     rows.forEach((row, index) => {
-      if (y + rowHeight > 760) {
+      if (y + rowHeight > doc.page.height - margin) {
         doc.addPage();
-        y = 40;
         drawHeader();
       }
-      if (index % 2) doc.rect(40, y, contentWidth, rowHeight).fill("#f9fbfa");
-      const cells = [
-        row.employeeName,
-        row.employeeCode,
-        moneyText(row.basePay, company.currency),
-        moneyText(row.deductions, company.currency),
-        moneyText(row.approvedOt, company.currency),
-        moneyText(row.netPayable, company.currency),
-      ];
-      columns.forEach((c, i) => {
-        doc
-          .fontSize(9)
-          .fillColor(i === 5 ? "#17664e" : "#26312b")
-          .text(String(cells[i] ?? ""), c.x + 4, y + 7, {
-            width: c.width - 8,
-            align: c.align,
-            lineBreak: false,
-            ellipsis: true,
-          });
+      if (index % 2) doc.rect(margin, y, tableWidth, rowHeight).fill("#F8FAF8");
+      doc.font("Helvetica-Bold").fontSize(8).fillColor("#26312B");
+      drawText(row.employeeName, margin + 6, y + 4, employeeWidth - 12);
+      doc.font("Helvetica").fontSize(7).fillColor("#67776D");
+      drawText(row.employeeCode, margin + 6, y + 14, employeeWidth - 12);
+      doc.font("Helvetica").fontSize(8).fillColor("#26312B");
+      row.daily.forEach((d, idx) => {
+        const x = margin + employeeWidth + idx * dayWidth;
+        drawText(
+          d.amount > 0 ? (d.amount / 100).toFixed(2) : "–",
+          x,
+          y + 8,
+          dayWidth,
+          "center",
+        );
       });
+      drawText(`${(row.regularMinutes / 60).toFixed(2)}h`, hoursX, y + 8, hoursWidth, "center");
+      doc.font("Helvetica-Bold").fillColor("#17664E");
+      drawText(moneyText(row.netPayable, company.currency), totalX, y + 8, totalWidth - 6, "right");
       y += rowHeight;
     });
     if (!rows.length)
       doc
         .fontSize(10)
         .fillColor("#5c6661")
-        .text("No employees matched this month.", 40, y + 6, {
+        .text("No employees matched this date range.", margin, y + 8, {
           width: contentWidth,
         });
     const pages = doc.bufferedPageRange();

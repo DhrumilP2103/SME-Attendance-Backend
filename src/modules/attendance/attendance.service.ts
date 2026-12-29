@@ -24,10 +24,6 @@ export interface AttendanceRow {
   regularMinutes: number;
   regularApproved: boolean;
   isIncomplete: boolean;
-  isOvertime: boolean;
-  otHours?: number;
-  otAmount?: number;
-  otRemark?: string;
   version: number;
   shiftStart: string;
   payType: string;
@@ -44,8 +40,6 @@ export function summarize(rows: AttendanceRow[]) {
     holiday: rows.filter((r) => r.status === "HOLIDAY").length,
     unmarked: rows.filter((r) => r.status === "UNMARKED").length,
     incomplete: rows.filter((r) => r.isIncomplete).length,
-    overtime: rows.filter((r) => r.isOvertime).length,
-    otAmount: rows.reduce((sum, r) => sum + (r.otAmount || 0), 0),
     totalHours:
       Math.round(rows.reduce((sum, r) => sum + r.totalHours, 0) * 10) / 10,
   };
@@ -130,14 +124,10 @@ export async function attendanceRows(
         regularMinutes: 0,
         regularApproved: false,
         isIncomplete: false,
-        isOvertime: false,
         version: 0,
         shiftStart: emp.shift?.startTime || "09:00",
         payType: emp.payType,
         standardDailyHours: emp.shift?.standardDailyHours || 8,
-        ...(canSeePay(req, emp.userId)
-          ? { otHours: 0, otAmount: 0, otRemark: "" }
-          : {}),
       });
     }
     for (const row of ownRecords)
@@ -156,18 +146,10 @@ export async function attendanceRows(
         regularMinutes: row.regularMinutes,
         regularApproved: row.regularApproved,
         isIncomplete: row.isIncomplete,
-        isOvertime: row.isOvertime,
         version: row.version,
         shiftStart: emp.shift?.startTime || "09:00",
         payType: emp.payType,
         standardDailyHours: emp.shift?.standardDailyHours || 8,
-        ...(canSeePay(req, emp.userId)
-          ? {
-              otHours: row.otHours || 0,
-              otAmount: row.otAmount,
-              otRemark: row.otRemark,
-            }
-          : {}),
       });
   }
   return result

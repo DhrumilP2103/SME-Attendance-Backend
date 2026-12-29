@@ -34,7 +34,7 @@ const profile = z
     email: z.string().email().toLowerCase(),
     phone: z.string().max(30).default(""),
     joiningDate: dateSchema,
-    payType: z.enum(["SALARIED", "HOURLY"]),
+    payType: z.enum(["HOURLY"]).default("HOURLY"),
     baseSalary: moneySchema.default(0),
     hourlyRate: moneySchema.default(0),
     salaryDivisorPolicy: z
@@ -66,12 +66,6 @@ function payCheck(body: {
   baseSalary?: number;
   hourlyRate?: number;
 }) {
-  assert(
-    body.payType !== "SALARIED" || (body.baseSalary || 0) > 0,
-    422,
-    "PAY_RATE",
-    "Enter a positive monthly salary.",
-  );
   assert(
     body.payType !== "HOURLY" || (body.hourlyRate || 0) > 0,
     422,

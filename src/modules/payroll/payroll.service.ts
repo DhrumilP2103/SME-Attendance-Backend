@@ -14,8 +14,6 @@ export interface PayAttendance {
   regularMinutes: number;
   regularApproved: boolean;
   isIncomplete: boolean;
-  isOvertime: boolean;
-  otAmount: number;
 }
 export function calculatePayroll(
   employee: PayEmployee,
@@ -35,17 +33,8 @@ export function calculatePayroll(
   const regularMinutes = records
     .filter((r) => r.regularApproved && !r.isIncomplete)
     .reduce((sum, r) => sum + r.regularMinutes, 0);
-  const approvedOt = records
-    .filter((r) => r.isOvertime && !r.isIncomplete)
-    .reduce((sum, r) => sum + r.otAmount, 0);
-  const basePay =
-    employee.payType === "SALARIED"
-      ? employee.baseSalary
-      : Math.round((regularMinutes * employee.hourlyRate) / 60);
-  const deductions =
-    employee.payType === "SALARIED"
-      ? Math.round((absences * employee.baseSalary) / divisor)
-      : 0;
+  const basePay = Math.round((regularMinutes * employee.hourlyRate) / 60);
+  const deductions = 0;
   const warnings = [
     "Estimate only: paid-leave, half-day, prorating, and final payroll policies require business approval.",
   ];
@@ -73,8 +62,7 @@ export function calculatePayroll(
   return {
     basePay,
     deductions,
-    approvedOt,
-    netPayable: basePay - deductions + approvedOt,
+    netPayable: basePay - deductions,
     regularMinutes,
     absences,
     unmarkedDays,

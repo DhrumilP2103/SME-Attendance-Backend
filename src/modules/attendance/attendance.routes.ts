@@ -229,10 +229,6 @@ const registerSchema = z
     inTime: z.string().datetime().nullable().optional(),
     outTime: z.string().datetime().nullable().optional(),
     regularMinutes: z.number().int().min(0).max(1440).optional(),
-    isOvertime: z.boolean().optional(),
-    otHours: z.number().min(0).max(24).optional(),
-    otAmount: moneySchema.optional(),
-    otRemark: z.string().trim().max(1000).optional(),
     modificationReason: z.string().trim().max(1000).optional(),
     version: z.number().int().min(0),
   })
@@ -260,15 +256,6 @@ attendanceRouter.put(
       422,
       "INACTIVE_EMPLOYEE",
       "Reactivate this employee before changing attendance.",
-    );
-    const otSupplied = ["isOvertime", "otHours", "otAmount", "otRemark"].some(
-      (k) => k in body,
-    );
-    assert(
-      !otSupplied || req.auth!.permissions.canToggleOT,
-      403,
-      "OT_FORBIDDEN",
-      "You cannot modify overtime.",
     );
     assert(
       body.regularMinutes === undefined ||
@@ -315,17 +302,10 @@ attendanceRouter.put(
       );
       assert(
         !inTime ||
-          (inTime <= new Date() &&
-            DateTime.fromJSDate(inTime).setZone(zone).toISODate() === workDate),
+          DateTime.fromJSDate(inTime).setZone(zone).toISODate() === workDate,
         422,
         "PUNCH_DATE",
-        "Check-in must match this business date and cannot be in the future.",
-      );
-      assert(
-        !outTime || outTime <= new Date(),
-        422,
-        "PUNCH_DATE",
-        "Check-out cannot be in the future.",
+        "Check-in must match this business date.",
       );
       const totalMinutes =
         inTime && outTime
@@ -344,27 +324,12 @@ attendanceRouter.put(
         "STATUS_PUNCHES",
         "Clear punches and regular hours before marking a non-working status.",
       );
-      const isOvertime = body.isOvertime ?? old?.isOvertime ?? false;
-      const otHours = isOvertime ? (body.otHours ?? old?.otHours ?? 0) : 0;
-      const otAmount = isOvertime ? (body.otAmount ?? old?.otAmount ?? 0) : 0;
-      const otRemark = isOvertime ? (body.otRemark ?? old?.otRemark ?? "") : "";
-      assert(
-        !isOvertime || (working && otAmount > 0 && otRemark.trim()),
-        422,
-        "INVALID_OT",
-        "Overtime requires a working status, positive amount, and a remark.",
-      );
-      const regularMinutes = body.regularMinutes ?? old?.regularMinutes ?? 0;
-      const standardMinutes = (employee.shift?.standardDailyHours || 8) * 60;
-      assert(
-        regularMinutes === 0 ||
-          (regularMinutes <= standardMinutes &&
-            (employee.payType === "HOURLY" ||
-              (inTime && outTime && regularMinutes <= totalMinutes))),
-        422,
-        "REGULAR_HOURS",
-        "Approved regular time must fit the standard shift and completed punches.",
-      );
+      const regularMinutes =
+        body.regularMinutes !== undefined
+          ? body.regularMinutes
+          : working && inTime && outTime
+            ? totalMinutes
+            : old?.regularMinutes ?? 0;
       const value = {
         status: body.status,
         inTime,
@@ -372,18 +337,14 @@ attendanceRouter.put(
         totalHours: totalMinutes / 60,
         regularMinutes,
         regularApproved:
-          body.regularMinutes !== undefined || old?.regularApproved || false,
-        isOvertime,
-        otHours,
-        otAmount,
-        otRemark,
-        // Approved hours complete an hourly day even when the checkout punch is missing.
-        isIncomplete:
-          Boolean(inTime && !outTime) &&
-          !(employee.payType === "HOURLY" && regularMinutes > 0),
+          body.regularMinutes !== undefined ||
+          (working && Boolean(inTime && outTime)) ||
+          old?.regularApproved ||
+          false,
+        isIncomplete: Boolean(inTime && !outTime),
         modificationReason: body.modificationReason || "",
         lastModifiedBy: req.auth!.user._id,
-        ...(body.regularMinutes !== undefined || otSupplied
+        ...(body.regularMinutes !== undefined || (working && inTime && outTime)
           ? { approvedBy: req.auth!.user._id }
           : {}),
       };

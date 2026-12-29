@@ -70,7 +70,7 @@ export async function seedDemo() {
             email: user.email,
             phone: `+91 98765 ${String(43210 + index)}`,
             joiningDate: "2024-01-15",
-            payType: index === 11 ? "HOURLY" : "SALARIED",
+            payType: "HOURLY",
             baseSalary: (45000 + index * 2500) * 100,
             hourlyRate: 35000,
             assignedClientOrCustomer: null,
@@ -120,7 +120,6 @@ export async function seedDemo() {
           (day > 0 || (plannedOut.getTime() < Date.now() && index % 5 !== 0))
             ? plannedOut
             : null;
-        const ot = Boolean(outTime && !half && index % 5 === 0);
         await Attendance.create(
           [
             {
@@ -136,9 +135,6 @@ export async function seedDemo() {
               regularMinutes: outTime ? (half ? 240 : 480) : 0,
               regularApproved: Boolean(outTime),
               isIncomplete: working && !outTime && now.hour >= 20,
-              isOvertime: ot,
-              otAmount: ot ? 50000 : 0,
-              otRemark: ot ? "Additional support for the client release." : "",
               markedBy: user._id,
             },
           ],
